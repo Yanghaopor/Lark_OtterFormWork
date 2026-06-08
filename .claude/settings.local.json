@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(mkdir -p docs/articles-editorial/03-window)",
+      "Bash(mkdir -p docs/articles-editorial/04-layer)",
+      "Bash(mkdir -p docs/articles-editorial/05-layout)",
+      "Bash(mkdir -p docs/articles-editorial/06-paint)",
+      "Bash(mkdir -p docs/articles-editorial/07-input)",
+      "Bash(python *)",
+      "WebFetch(domain:github.com)",
+      "Bash(gh repo *)"
+    ]
+  }
+}

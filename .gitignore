@@ -1,0 +1,47 @@
+# ── 构建产物 / 安装器输出 ────────────────────────────────
+dist/
+build/
+__pycache__/
+*.spec.bak
+
+# ── 编译中间产物 ─────────────────────────────────────────
+*.obj
+*.o
+*.exe
+*.lib
+*.pdb
+*.ilk
+*.exp
+*.log
+
+# ── 大型运行时依赖（超过 GitHub 100MB 限制，需用户单独获取）──
+# CEF / Chromium 运行时
+libcef.dll
+chrome_elf.dll
+chrome_*.pak
+resources.pak
+icudtl.dat
+v8_context_snapshot.bin
+locales/
+
+# ANGLE / DirectX / Vulkan / SwiftShader 运行时
+libEGL.dll
+libGLESv2.dll
+d3dcompiler_47.dll
+dxcompiler.dll
+dxil.dll
+vk_swiftshader.dll
+vk_swiftshader_icd.json
+vulkan-1.dll
+raylib.dll
+
+# ── 第三方包缓存 ─────────────────────────────────────────
+packages/
+webview2_cache/
+
+# ── 编辑器 / 系统 ────────────────────────────────────────
+.vs/
+.idea/
+*.user
+Thumbs.db
+.DS_Store
