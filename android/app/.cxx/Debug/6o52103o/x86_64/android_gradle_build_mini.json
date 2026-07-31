@@ -1,0 +1,33 @@
+{
+  "buildFiles": [
+    "D:\\AllPorject\\OtterCreat4.0\\OtterFrameworkStandalone\\android\\app\\src\\main\\cpp\\CMakeLists.txt"
+  ],
+  "cleanCommandsComponents": [
+    [
+      "C:\\Users\\OME\\AppData\\Local\\Android\\Sdk\\cmake\\3.22.1\\bin\\ninja.exe",
+      "-C",
+      "D:\\AllPorject\\OtterCreat4.0\\OtterFrameworkStandalone\\android\\app\\.cxx\\Debug\\6o52103o\\x86_64",
+      "clean"
+    ]
+  ],
+  "buildTargetsCommandComponents": [
+    "C:\\Users\\OME\\AppData\\Local\\Android\\Sdk\\cmake\\3.22.1\\bin\\ninja.exe",
+    "-C",
+    "D:\\AllPorject\\OtterCreat4.0\\OtterFrameworkStandalone\\android\\app\\.cxx\\Debug\\6o52103o\\x86_64",
+    "{LIST_OF_TARGETS_TO_BUILD}"
+  ],
+  "libraries": {
+    "otter_app::@6890427a1f51a3e7e1df": {
+      "artifactName": "otter_app",
+      "abi": "x86_64",
+      "output": "D:\\AllPorject\\OtterCreat4.0\\OtterFrameworkStandalone\\android\\app\\build\\intermediates\\cxx\\Debug\\6o52103o\\obj\\x86_64\\libotter_app.so",
+      "runtimeFiles": []
+    },
+    "native_app_glue::@6890427a1f51a3e7e1df": {
+      "artifactName": "native_app_glue",
+      "abi": "x86_64",
+      "output": "D:\\AllPorject\\OtterCreat4.0\\OtterFrameworkStandalone\\android\\app\\.cxx\\Debug\\6o52103o\\x86_64\\libnative_app_glue.a",
+      "runtimeFiles": []
+    }
+  }
+}

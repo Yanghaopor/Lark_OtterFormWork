@@ -8,7 +8,27 @@
       "Bash(mkdir -p docs/articles-editorial/07-input)",
       "Bash(python *)",
       "WebFetch(domain:github.com)",
-      "Bash(gh repo *)"
+      "Bash(gh repo *)",
+      "Bash(grep -iv \"name_map_.find\\\\|//\\\\|reset_hover\\\\|reset\\(\")",
+      "Bash(g++ -std=c++20 -fsyntax-only -I. examples/dashboard.cpp)",
+      "Bash(echo \"exit=$?\")",
+      "Bash(rm -f /tmp/test_handle.cpp /tmp/test_handle.exe)",
+      "Bash(g++ -std=c++20 -fsyntax-only -I. -Iapp /tmp/hdr.cpp)",
+      "Bash(g++ -std=c++20 -fsyntax-only -I. /tmp/t_text.cpp)",
+      "Bash(awk '/#if defined\\\\\\(_WIN32\\\\\\)|#ifdef _WIN32/{w++} /#endif/{if\\(w>0\\)w--} /MultiByteToWideChar|AddFont|RemoveFont|PostMessageW|HWND_BROADCAST|FindResourceW|LoadResource|HANDLE |DWORD |LPCWSTR|HMODULE|windows\\\\.h/{ if\\(w==0\\) print NR\": \"$0 }' OtterText.h)",
+      "Bash(sed -n '9,21p' OtterPlatform.h)",
+      "Bash(sed -n '30,72p' OtterWidget.h)",
+      "Bash(g++ -std=c++20 -fsyntax-only -I. /tmp/t_widget.cpp)",
+      "Bash(g++ -std=c++20 -fsyntax-only -I. /tmp/t_online.cpp)",
+      "Bash(awk 'NR>=531 && NR<=545' OtterOnline.h)",
+      "Bash(awk 'NR>=531 && NR<=712 && /config_|Config/' OtterOnline.h)",
+      "Bash(echo \"dashboard exit=$?\")",
+      "Bash(echo \"text exit=$?\")",
+      "Bash(echo \"widget exit=$?\")",
+      "Bash(g++ -std=c++20 -fsyntax-only -I. /tmp/t_pgl.cpp)",
+      "Bash(echo \"pgl exit=$?\")",
+      "Bash(winget install *)",
+      "WebSearch"
     ]
   }
 }

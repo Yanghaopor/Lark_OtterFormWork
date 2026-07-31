@@ -8,7 +8,7 @@
 //    · TextBuilder  : 多样式富文本构建器（链式 API）
 //    · text_measure : 便捷测量函数（无需持有 RenderContext）
 //
-//  依赖：OtterWindow.h（已包含 OtterRenderer.h → OtterLayer.h）
+//  依赖：OtterLayer.h（核心：RenderContext / PaintChain / TextStyle）
 //
 //  用法：
 //    #include "OtterWindow.h"
@@ -18,12 +18,14 @@
 //  C++ 标准：C++20
 // ============================================================
 
-#include "OtterWindow.h"
+#include "OtterLayer.h"   // 仅依赖核心层，不强制拉入 Windows 专用的 OtterWindow.h
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#if defined(_WIN32)
 #include <windows.h>
+#endif
 #include <string>
 #include <string_view>
 #include <vector>
@@ -31,6 +33,45 @@
 
 namespace Otter
 {
+    // ── 跨平台 UTF-8 → UTF-16 转换 ───────────────────────────────
+    // Windows 用 MultiByteToWideChar（最准确）；其他平台用标准库手写解码，
+    // 正确处理多字节序列（不是简单的 byte → wchar 直通）。
+    inline std::wstring otter_text_utf8_to_utf16(std::string_view s)
+    {
+        if (s.empty()) return {};
+#if defined(_WIN32)
+        int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+        if (n <= 0) return {};
+        std::wstring out(n, L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), out.data(), n);
+        return out;
+#else
+        // 可移植 UTF-8 解码（wchar_t 在 POSIX 为 32 位，可容纳完整码点）
+        std::wstring out;
+        out.reserve(s.size());
+        size_t i = 0;
+        const unsigned char* p = reinterpret_cast<const unsigned char*>(s.data());
+        const size_t len = s.size();
+        while (i < len)
+        {
+            unsigned char c = p[i];
+            uint32_t cp = 0; int extra = 0;
+            if (c < 0x80)      { cp = c; extra = 0; }
+            else if ((c >> 5) == 0x6) { cp = c & 0x1F; extra = 1; }
+            else if ((c >> 4) == 0xE) { cp = c & 0x0F; extra = 2; }
+            else if ((c >> 3) == 0x1E){ cp = c & 0x07; extra = 3; }
+            else { ++i; continue; }  // 非法起始字节，跳过
+            if (i + extra >= len) break;
+            for (int k = 0; k < extra; ++k)
+                cp = (cp << 6) | (p[i + 1 + k] & 0x3F);
+            i += extra + 1;
+            out.push_back(static_cast<wchar_t>(cp));
+        }
+        return out;
+#endif
+    }
+
+
     // ============================================================
     //  FontLibrary —— 自定义字体加载
     //
@@ -65,6 +106,7 @@ namespace Otter
         // 返回 true = 成功，随后可在 TextStyle::font_family 中使用字体名
         bool load_file(std::wstring_view path)
         {
+#if defined(_WIN32)
             // AddFontResourceExW 返回 int（添加的字体数量），0 = 失败
             // FR_PRIVATE：仅对当前进程可见，不影响其他应用
             int n = AddFontResourceExW(path.data(), FR_PRIVATE, nullptr);
@@ -80,6 +122,12 @@ namespace Otter
             e.mem_font_count = 0;
             font_handles_.push_back(std::move(e));
             return true;
+#else
+            // 非 Windows：字体注册是平台相关功能，此处降级为 no-op。
+            // 系统字体仍可通过 TextStyle::font_family 正常使用（由后端 fontconfig 等解析）。
+            (void)path;
+            return false;
+#endif
         }
 
         // UTF-8 路径版本
@@ -94,13 +142,14 @@ namespace Otter
         // data    : 字体文件原始字节（TTF/OTF/TTC 格式）
         // size    : 数据大小（字节）
         // 注意：AddFontMemResourceEx 会复制数据，调用后原始缓冲区可释放
-        bool load_memory(const void* data, DWORD size)
+        // size 用 size_t（可移植），Windows 内部转 DWORD
+        bool load_memory(const void* data, size_t size)
         {
             if (!data || size == 0) return false;
-
+#if defined(_WIN32)
             DWORD num_fonts = 0;
             HANDLE h = AddFontMemResourceEx(
-                const_cast<void*>(data), size,
+                const_cast<void*>(data), static_cast<DWORD>(size),
                 nullptr, &num_fonts);
 
             if (!h) return false;
@@ -112,16 +161,22 @@ namespace Otter
             e.mem_font_count = num_fonts;
             font_handles_.push_back(std::move(e));
             return true;
+#else
+            (void)data; (void)size;
+            return false;  // 非 Windows：降级为 no-op
+#endif
         }
 
-        // ── 从 EXE/DLL 嵌入资源加载 ─────────────────────────────
+#if defined(_WIN32)
+        // ── 从 EXE/DLL 嵌入资源加载（Win32 专有）─────────────────
 
         // 从 Win32 资源节（RCDATA 类型）加载字体
         // resource_name : 资源名称（字符串或整数 ID）
         // hmodule       : 含资源的模块（nullptr = 当前 EXE）
         bool load_resource(LPCWSTR resource_name, HMODULE hmodule = nullptr)
         {
-            HRSRC   rsrc = FindResourceW(hmodule, resource_name, RT_RCDATA);
+            // RT_RCDATA 在不同 SDK 下可能展开为窄字符宏，此处显式用宽字符资源类型
+            HRSRC   rsrc = FindResourceW(hmodule, resource_name, MAKEINTRESOURCEW(10)); // RT_RCDATA
             if (!rsrc) return false;
 
             HGLOBAL hglobal = LoadResource(hmodule, rsrc);
@@ -132,13 +187,14 @@ namespace Otter
 
             return load_memory(data, size);
         }
+#endif // _WIN32 (load_resource)
 
         // ── 注销 ─────────────────────────────────────────────────
 
         // 注销所有已加载字体（通常无需手动调用，析构时自动处理）
-        
         void unload_all()
         {
+#if defined(_WIN32)
             for (auto& e : font_handles_)
             {
                 if (e.file_added)
@@ -153,8 +209,9 @@ namespace Otter
                     e.mem_handle = nullptr;
                 }
             }
-            font_handles_.clear();
             PostMessageW(HWND_BROADCAST, WM_FONTCHANGE, 0, 0);
+#endif
+            font_handles_.clear();
         }
 
         // 已加载字体的数量
@@ -166,21 +223,16 @@ namespace Otter
         //   内存字体  : file_added=false，mem_handle 非空，用句柄注销
         struct FontEntry
         {
-            std::wstring path;           // 文件字体路径（文件方式使用）
-            bool         file_added     = false;  // true = 通过文件加载
-            HANDLE       mem_handle     = nullptr; // 内存字体句柄
-            DWORD        mem_font_count = 0;       // 内存字体中的字体数量
+            std::wstring path;                 // 文件字体路径（文件方式使用）
+            bool         file_added     = false; // true = 通过文件加载
+            void*        mem_handle     = nullptr; // 内存字体句柄（Win32 HANDLE，用 void* 可移植）
+            unsigned int mem_font_count = 0;     // 内存字体中的字体数量
         };
         std::vector<FontEntry> font_handles_;
 
         static std::wstring utf8_to_utf16(std::string_view s)
         {
-            if (s.empty()) return {};
-            int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
-            if (n <= 0) return {};
-            std::wstring out(n, L'\0');
-            MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), out.data(), n);
-            return out;
+            return otter_text_utf8_to_utf16(s);  // 复用文件级跨平台转换
         }
     };
 
@@ -271,7 +323,16 @@ namespace Otter
     //    if (measure_text(win.renderer(), L"Hello", style, m))
     //        do_something_with(m.width, m.height);
     // ============================================================
-    inline bool measure_text(D2DRenderContext& ctx,
+    //  便捷函数：测量文本尺寸
+    //  接受抽象 RenderContext 引用（任意后端，由 win.renderer() 获取），
+    //  不再绑定具体的 D2DRenderContext，跨平台可用。
+    //
+    //  用法：
+    //    TextMetrics m;
+    //    if (measure_text(win.renderer(), L"Hello", style, m))
+    //        do_something_with(m.width, m.height);
+    // ============================================================
+    inline bool measure_text(RenderContext& ctx,
                               const std::wstring& content,
                               const TextStyle& style,
                               TextMetrics& out,
@@ -282,28 +343,14 @@ namespace Otter
     }
 
     // UTF-8 版本
-    inline bool measure_text(D2DRenderContext& ctx,
+    inline bool measure_text(RenderContext& ctx,
                               std::string_view content_utf8,
                               const TextStyle& style,
                               TextMetrics& out,
                               float max_width  = 0.f,
                               float max_height = 0.f)
     {
-        // 转换 UTF-8 → UTF-16
-        std::wstring wide;
-        if (!content_utf8.empty())
-        {
-            int n = MultiByteToWideChar(CP_UTF8, 0,
-                                         content_utf8.data(),
-                                         (int)content_utf8.size(), nullptr, 0);
-            if (n > 0)
-            {
-                wide.resize(n);
-                MultiByteToWideChar(CP_UTF8, 0,
-                                     content_utf8.data(), (int)content_utf8.size(),
-                                     wide.data(), n);
-            }
-        }
+        std::wstring wide = otter_text_utf8_to_utf16(content_utf8);  // 跨平台转换
         return ctx.cmd_measure_text(wide, max_width, max_height, style, out);
     }
 

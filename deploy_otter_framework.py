@@ -127,6 +127,7 @@ class Installer:
         self.copy_third_party_headers(include_dir)
         self.copy_native_libraries(lib_dir)
         self.copy_runtime_files(redist_dir)
+        self.copy_docs_and_samples(redist_dir)
         self.write_props(vs, include_dir, lib_dir, redist_dir)
         self.write_user_props(vs)
         self.write_manifest(vs.auxiliary_vs / MANIFEST_NAME)
@@ -200,6 +201,21 @@ class Installer:
             for file_path in cef_root.glob(pattern):
                 self.copy_file_if_exists(file_path, x64_dir / file_path.name)
         self.copy_tree(self.source_root / "locales", x64_dir / "locales")
+
+    def copy_docs_and_samples(self, redist_dir: Path) -> None:
+        # 把示例、测试、AI 技能、文档一并部署到 redist 下，方便用户在 VS 中
+        # 直接参考/编译。这些是纯源码与文档，不影响编译链路，仅作随附资料。
+        samples_root = redist_dir / "samples"
+        self.copy_tree(self.source_root / "examples", samples_root / "examples")
+        self.copy_tree(self.source_root / "tests", samples_root / "tests")
+        self.copy_tree(self.source_root / "docs", samples_root / "docs")
+        # AI 技能（教 AI 使用框架）
+        self.copy_tree(self.source_root / ".claude" / "skills", samples_root / "skills")
+        # 文档：接口说明 + 所有版本更新日志 + 说明
+        for doc in ("接口.md", "README_STANDALONE.md"):
+            self.copy_file_if_exists(self.source_root / doc, samples_root / doc)
+        for update_doc in self.source_root.glob("UPDATE_v*.md"):
+            self.copy_file_if_exists(update_doc, samples_root / update_doc.name)
 
     def write_props(self, vs: VsInstance, include_dir: Path, lib_dir: Path, redist_dir: Path) -> None:
         props_path = vs.build_customizations / PROPS_NAME

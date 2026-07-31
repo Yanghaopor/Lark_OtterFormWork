@@ -63,9 +63,11 @@
 
 #include <cmath>
 #include <vector>
+#include <list>
 #include <optional>
 #include <unordered_map>
 #include <stdexcept>
+#include <cstring>
 #include <string_view>
 #include <thread>
 #include <mutex>
@@ -907,6 +909,9 @@ namespace Otter
             DWRITE_TEXT_METRICS metrics{};
             hr = layout->GetMetrics(&metrics);
 
+            // 仅取第一行度量即可：TextStyle 为单一字号，各行行高一致，
+            // 第一行 height 即代表行高。buffer=1 为有意设计，line_count 仅用于判空。
+            // （行数请用 metrics.lineCount，见下方 out.line_count）
             DWRITE_LINE_METRICS line_metrics{};
             UINT32 line_count = 0;
             layout->GetLineMetrics(&line_metrics, 1, &line_count);
@@ -1056,6 +1061,32 @@ namespace Otter
 
         // ── 图片缓存（按文件路径索引，渲染目标重建时清空）────────
         std::unordered_map<std::wstring, ID2D1Bitmap*> bitmap_cache_;
+
+        // ── 纯色画笔缓存（LRU 淘汰，避免每帧重复创建 COM 对象）────
+        static constexpr size_t kMaxBrushCache = 256;
+        struct BrushKey {
+            float r, g, b, a;
+            bool operator==(const BrushKey& o) const noexcept {
+                return r == o.r && g == o.g && b == o.b && a == o.a;
+            }
+            bool operator<(const BrushKey& o) const noexcept {
+                if (a != o.a) return a < o.a;
+                if (r != o.r) return r < o.r;
+                if (g != o.g) return g < o.g;
+                return b < o.b;
+            }
+        };
+        struct BrushKeyHash {
+            size_t operator()(const BrushKey& k) const noexcept {
+                auto h = [](float v) {
+                    uint32_t bits; std::memcpy(&bits, &v, sizeof(bits));
+                    return std::hash<uint32_t>{}(bits);
+                };
+                return h(k.r) ^ (h(k.g) << 1) ^ (h(k.b) << 2) ^ (h(k.a) << 3);
+            }
+        };
+        std::unordered_map<BrushKey, ID2D1SolidColorBrush*, BrushKeyHash> brush_cache_;
+        std::list<BrushKey> brush_cache_lru_;  // front = LRU, back = MRU
 
         // ── 异步 HTTP 图片下载 ────────────────────────────────────
         std::thread                     download_thread_;

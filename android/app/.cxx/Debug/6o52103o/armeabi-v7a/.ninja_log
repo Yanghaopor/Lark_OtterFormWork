@@ -1,0 +1,7 @@
+# ninja log v5
+0	115	8026012336834829	CMakeFiles/native_app_glue.dir/C_/Users/OME/AppData/Local/Android/Sdk/ndk/26.3.11579264/sources/android/native_app_glue/android_native_app_glue.c.o	ea43a0eaebdc29e1
+117	315	8026012338191242	libnative_app_glue.a	324ff143f70bf27c
+6	2281	8026080203590170	CMakeFiles/otter_app.dir/android_main.cpp.o	a42bc9efd049a705
+2282	2433	8026080205215351	D:/AllPorject/OtterCreat4.0/OtterFrameworkStandalone/android/app/build/intermediates/cxx/Debug/6o52103o/obj/armeabi-v7a/libotter_app.so	dfbe38236e4b7f22
+5	2883	8026090188574255	CMakeFiles/otter_app.dir/android_main.cpp.o	a42bc9efd049a705
+2883	3057	8026090190503107	D:/AllPorject/OtterCreat4.0/OtterFrameworkStandalone/android/app/build/intermediates/cxx/Debug/6o52103o/obj/armeabi-v7a/libotter_app.so	dfbe38236e4b7f22

@@ -45,3 +45,4 @@ webview2_cache/
 *.user
 Thumbs.db
 .DS_Store
+cef_cache/

@@ -430,8 +430,8 @@ namespace Otter
 
     void OtterWebView2Node::use_shared_texture(bool) {}
 
-    OtterWebView2Node::OtterWebView2Node(HWND parent) : impl_(new Impl(parent)) {}
-    OtterWebView2Node::~OtterWebView2Node() { delete impl_; }
+    OtterWebView2Node::OtterWebView2Node(HWND parent) : impl_(std::make_unique<Impl>(parent)) {}
+    OtterWebView2Node::~OtterWebView2Node() = default;  // unique_ptr 自动析构 Impl（此处 Impl 已是完整类型）
     void OtterWebView2Node::set_query_handler(QueryHandler handler) { impl_->set_query_handler(std::move(handler)); }
     void OtterWebView2Node::show(bool visible) { impl_->show(visible); }
     void OtterWebView2Node::set_bounds(int x, int y, int width, int height) { impl_->set_bounds(x, y, width, height); }

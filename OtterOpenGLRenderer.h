@@ -27,8 +27,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <cstring>   // std::memcpy（跨平台必需，MSVC 靠传递包含侥幸通过）
 #include <limits>
+#include <list>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -103,7 +103,6 @@ namespace Otter
             pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
             pfd.iPixelType = PFD_TYPE_RGBA;
             pfd.cColorBits = 32;
-            pfd.cAlphaBits = 8;
             pfd.cDepthBits = 0;
             pfd.cStencilBits = 8;
             pfd.iLayerType = PFD_MAIN_PLANE;
@@ -129,7 +128,6 @@ namespace Otter
             glHint(GL_PERSPECTIVE_CORRECTION_HINT, GL_NICEST);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
             load_shader_entry_points();
-            apply_vsync();  // 应用 VSync 设置（默认开启，降低 GPU 占用）
             output_driver_info();
             resize(width_, height_);
         }
@@ -152,12 +150,14 @@ namespace Otter
                         glDeleteTextures(1, &item.second.texture);
                 }
                 bitmap_cache_.clear();
+                bitmap_cache_lru_.clear();
                 for (auto& item : text_cache_)
                 {
                     if (item.second.texture)
                         glDeleteTextures(1, &item.second.texture);
                 }
                 text_cache_.clear();
+                text_cache_lru_.clear();
                 for (auto& item : dynamic_bgra_cache_)
                 {
                     if (item.second.texture.texture)
@@ -212,17 +212,6 @@ namespace Otter
         void set_color_key_mode(bool enable) override
         {
             color_key_mode_ = enable;
-        }
-
-        // ── 垂直同步（VSync）──────────────────────────────────────
-        // 通过 WGL_EXT_swap_control 扩展的 wglSwapIntervalEXT 设置交换间隔：
-        //   1 = 等待垂直同步（帧率锁定刷新率，显著降低 GPU 占用）
-        //   0 = 不等待（尽快出帧）
-        // 若驱动不支持该扩展，则静默忽略（由窗口层定时器兜底限速）。
-        void set_vsync(bool enable) override
-        {
-            vsync_enabled_ = enable;
-            apply_vsync();
         }
 
         bool supports_layer_shader() const override
@@ -517,7 +506,29 @@ namespace Otter
         {
             if (path_.size() < 2 || style.width <= 0.f)
                 return;
+
             glDisable(GL_TEXTURE_2D);
+
+            // 阴影：多层偏移描边，与 D2D 行为一致
+            if (pending_shadow_)
+            {
+                ShadowStyle sh = *pending_shadow_;
+                pending_shadow_.reset();
+                constexpr int SH_STEPS = 3;
+                for (int i = SH_STEPS; i >= 1; --i)
+                {
+                    float t = static_cast<float>(i) / static_cast<float>(SH_STEPS);
+                    float spread = sh.blur * (1.f - t) * 0.5f;
+                    Color sh_col{ sh.color.r, sh.color.g, sh.color.b, sh.color.a * t };
+                    set_gl_color(sh_col);
+                    glLineWidth(style.width + sh.blur * t);
+                    glBegin(current_path_closed_ ? GL_LINE_LOOP : GL_LINE_STRIP);
+                    for (const Point& p : path_)
+                        glVertex2f(p.x + sh.offset_x + spread, p.y + sh.offset_y + spread);
+                    glEnd();
+                }
+            }
+
             set_gl_color(style.color);
             glLineWidth(style.width);
             glBegin(current_path_closed_ ? GL_LINE_LOOP : GL_LINE_STRIP);
@@ -558,7 +569,29 @@ namespace Otter
             const std::vector<Point> points = rounded_rect_points(x, y, w, h, radius);
             if (points.empty())
                 return;
+
             glDisable(GL_TEXTURE_2D);
+
+            // 阴影：与 cmd_stroke 一致的偏移多层描边
+            if (pending_shadow_)
+            {
+                ShadowStyle sh = *pending_shadow_;
+                pending_shadow_.reset();
+                constexpr int SH_STEPS = 3;
+                for (int i = SH_STEPS; i >= 1; --i)
+                {
+                    float t = static_cast<float>(i) / static_cast<float>(SH_STEPS);
+                    float spread = sh.blur * (1.f - t) * 0.5f;
+                    Color sh_col{ sh.color.r, sh.color.g, sh.color.b, sh.color.a * t };
+                    set_gl_color(sh_col);
+                    glLineWidth(style.width + sh.blur * t);
+                    glBegin(GL_LINE_LOOP);
+                    for (const Point& p : points)
+                        glVertex2f(p.x + sh.offset_x + spread, p.y + sh.offset_y + spread);
+                    glEnd();
+                }
+            }
+
             set_gl_color(style.color);
             glLineWidth(style.width);
             glBegin(GL_LINE_LOOP);
@@ -907,8 +940,12 @@ namespace Otter
         std::vector<Point> path_;
         bool current_path_closed_ = false;
         std::optional<ShadowStyle> pending_shadow_;
+        static constexpr size_t kMaxBitmapCache = 256;
+        static constexpr size_t kMaxTextCache   = 512;
         std::unordered_map<std::wstring, Texture> bitmap_cache_;
+        std::list<std::wstring> bitmap_cache_lru_;  // front = LRU
         std::unordered_map<TextKey, Texture, TextKeyHash> text_cache_;
+        std::list<TextKey> text_cache_lru_;          // front = LRU
         std::unordered_map<uint64_t, DynamicBgraTexture> dynamic_bgra_cache_;
         std::unordered_map<unsigned int, GLuint> shader_programs_;
         std::vector<ShaderLayer> shader_layers_;
@@ -936,7 +973,6 @@ namespace Otter
         GlCheckFramebufferStatusProc glCheckFramebufferStatus_ = nullptr;
         GlDeleteFramebuffersProc glDeleteFramebuffers_ = nullptr;
         bool com_initialized_ = false;
-        bool vsync_enabled_ = true;  // 默认开启 VSync（降低 GPU 占用，跟随显示器刷新率）
 
         void make_current()
         {
@@ -963,19 +999,6 @@ namespace Otter
         Proc load_gl_proc(const char* name) const
         {
             return reinterpret_cast<Proc>(wglGetProcAddress(name));
-        }
-
-        // 应用当前 VSync 设置（需在 GL 上下文已 current 时调用）
-        // 使用 WGL_EXT_swap_control 扩展函数 wglSwapIntervalEXT。
-        void apply_vsync()
-        {
-            if (!glrc_) return;  // 上下文尚未创建，初始化后会再次应用
-            make_current();
-            using SwapIntervalProc = BOOL(WINAPI*)(int);
-            static SwapIntervalProc swap_interval =
-                reinterpret_cast<SwapIntervalProc>(wglGetProcAddress("wglSwapIntervalEXT"));
-            if (swap_interval)
-                swap_interval(vsync_enabled_ ? 1 : 0);
         }
 
         void load_shader_entry_points()
@@ -1295,6 +1318,11 @@ namespace Otter
             std::vector<Point> clean_points = normalize_polygon(points);
             if (clean_points.size() < 2)
                 return;
+
+            // 锥形渐变：细分边界顶点以提高角度采样精度（与 D2D 72 段扇形一致）
+            if (style.type == FillStyle::Type::Conic && style.conic && clean_points.size() >= 3)
+                clean_points = subdivide_polygon_edges(clean_points, 72);
+
             glDisable(GL_TEXTURE_2D);
             Point center = center_override.value_or(polygon_center(clean_points));
             if (pending_shadow_)
@@ -1366,6 +1394,55 @@ namespace Otter
             center.x /= n;
             center.y /= n;
             return center;
+        }
+
+        // 细分多边形边界：在每条边上插值添加中间点，达到目标总顶点数。
+        // 用于锥形渐变等需要高角度分辨率的场景。
+        static std::vector<Point> subdivide_polygon_edges(const std::vector<Point>& points, int target_count)
+        {
+            if (points.size() < 3 || target_count <= static_cast<int>(points.size()))
+                return points;
+
+            // 计算总周长和各边长度
+            float total_len = 0.f;
+            std::vector<float> edge_lens;
+            edge_lens.reserve(points.size());
+            for (size_t i = 0; i < points.size(); ++i)
+            {
+                const Point& a = points[i];
+                const Point& b = points[(i + 1) % points.size()];
+                const float len = std::sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+                edge_lens.push_back(len);
+                total_len += len;
+            }
+            if (total_len <= 0.f)
+                return points;
+
+            // 均匀分配顶点
+            std::vector<Point> result;
+            result.reserve(static_cast<size_t>(target_count));
+            for (int vi = 0; vi < target_count; ++vi)
+            {
+                float target_dist = total_len * static_cast<float>(vi) / static_cast<float>(target_count);
+                // 找到 target_dist 所在的边
+                for (size_t ei = 0; ei < points.size(); ++ei)
+                {
+                    if (target_dist <= edge_lens[ei] || ei == points.size() - 1)
+                    {
+                        const Point& a = points[ei];
+                        const Point& b = points[(ei + 1) % points.size()];
+                        float t = edge_lens[ei] > 0.f ? target_dist / edge_lens[ei] : 1.f;
+                        t = std::clamp(t, 0.f, 1.f);
+                        result.push_back({
+                            a.x + (b.x - a.x) * t,
+                            a.y + (b.y - a.y) * t
+                        });
+                        break;
+                    }
+                    target_dist -= edge_lens[ei];
+                }
+            }
+            return result;
         }
 
         static std::vector<Point> offset_points(const std::vector<Point>& points, float dx, float dy)
@@ -1498,7 +1575,12 @@ namespace Otter
             const TextKey key = make_text_key(content, max_width, max_height, style);
             auto it = text_cache_.find(key);
             if (it != text_cache_.end())
+            {
+                // 提升为最近使用
+                text_cache_lru_.remove(key);
+                text_cache_lru_.push_back(key);
                 return it->second;
+            }
 
             constexpr int text_scale = 2;
             const int text_w = (std::max)(1, static_cast<int>(std::ceil(metrics.width + 4.f)));
@@ -1567,7 +1649,21 @@ namespace Otter
             texture.height = text_h;
             texture.u = static_cast<float>(raster_w) / static_cast<float>(tex_w);
             texture.v = static_cast<float>(raster_h) / static_cast<float>(tex_h);
+            // 缓存已满：淘汰最久未使用的文字纹理
+            if (text_cache_.size() >= kMaxTextCache)
+            {
+                const TextKey lru = text_cache_lru_.front();
+                text_cache_lru_.pop_front();
+                auto evict = text_cache_.find(lru);
+                if (evict != text_cache_.end())
+                {
+                    if (evict->second.texture)
+                        glDeleteTextures(1, &evict->second.texture);
+                    text_cache_.erase(evict);
+                }
+            }
             text_cache_[key] = texture;
+            text_cache_lru_.push_back(key);
             return texture;
         }
 
@@ -1753,7 +1849,12 @@ namespace Otter
         {
             auto found = bitmap_cache_.find(path);
             if (found != bitmap_cache_.end())
+            {
+                // 提升为最近使用
+                bitmap_cache_lru_.remove(path);
+                bitmap_cache_lru_.push_back(path);
                 return found->second;
+            }
 
             IWICImagingFactory* wic = get_wic_factory();
             if (!wic)
@@ -1773,7 +1874,23 @@ namespace Otter
             }
 
             if (texture.valid())
+            {
+                // 缓存已满：淘汰最久未使用的位图
+                if (bitmap_cache_.size() >= kMaxBitmapCache)
+                {
+                    const std::wstring lru = bitmap_cache_lru_.front();
+                    bitmap_cache_lru_.pop_front();
+                    auto evict = bitmap_cache_.find(lru);
+                    if (evict != bitmap_cache_.end())
+                    {
+                        if (evict->second.texture)
+                            glDeleteTextures(1, &evict->second.texture);
+                        bitmap_cache_.erase(evict);
+                    }
+                }
                 bitmap_cache_[path] = texture;
+                bitmap_cache_lru_.push_back(path);
+            }
             return texture;
         }
 

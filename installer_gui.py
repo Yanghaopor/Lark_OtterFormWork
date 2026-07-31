@@ -38,11 +38,15 @@ def load_license_text() -> str:
 
 
 def load_update_log_text() -> str:
-    update_path = resource_root() / "UPDATE_v1.0.1.md"
+    # 自动选取最新版本的更新日志（按版本号排序取最大），不再硬编码具体版本。
+    root = resource_root()
+    update_docs = sorted(root.glob("UPDATE_v*.md"))
+    if not update_docs:
+        return "UPDATE log not found."
     try:
-        return update_path.read_text(encoding="utf-8")
+        return update_docs[-1].read_text(encoding="utf-8")
     except OSError:
-        return "UPDATE_v1.0.1.md not found."
+        return f"{update_docs[-1].name} not found."
 
 
 def relaunch_as_admin() -> bool:

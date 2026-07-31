@@ -465,22 +465,51 @@ namespace
             CefPostTask(TID_UI, new ClosureTask(std::move(fn)));
     }
 
+    // 查询主显示器刷新率（Hz），用于对齐 OSR 离屏渲染帧率。
+    // 旧实现硬编码 windowless_frame_rate=90，在 60Hz 屏上 90 与 60 拍频
+    // （beat frequency），表现为周期性丢帧/不匀速。让 CEF 产帧节奏对齐显示器
+    // 刷新率可消除拍频，使画面更跟手、更接近 WebView2 原生合成的流畅度。
+    // 失败时回退 60。范围夹在 [30,144]，避免异常值把解码/合成压力拉爆。
+    int primary_display_refresh_hz()
+    {
+        DEVMODEW dm{};
+        dm.dmSize = sizeof(dm);
+        if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) &&
+            dm.dmDisplayFrequency > 1)   // 0/1 表示「硬件默认」，非真实数值
+        {
+            int hz = static_cast<int>(dm.dmDisplayFrequency);
+            return std::clamp(hz, 30, 144);
+        }
+        return 60;
+    }
+
     class ChromeApp : public CefApp
     {
     public:
         void OnBeforeCommandLineProcessing(const CefString&, CefRefPtr<CefCommandLine> command_line) override
         {
             command_line->AppendSwitch("allow-file-access-from-files");
-            command_line->AppendSwitch("autoplay-policy=no-user-gesture-required");
+            // ❌ 旧写法 AppendSwitch("autoplay-policy=...") 把整串当成开关「名」注册，
+            //    开关名里含 '=' 被 Chromium 视为无效开关 → 自动播放策略从未生效，
+            //    导致很多页面视频因「需用户手势」而无法自动播放。
+            //    带值开关必须用 AppendSwitchWithValue(名, 值)。
+            command_line->AppendSwitchWithValue("autoplay-policy", "no-user-gesture-required");
             command_line->AppendSwitch("disable-web-security");
             command_line->AppendSwitch("enable-media-stream");
-            command_line->AppendSwitch("enable-system-flash=false");
+            // 同上：enable-system-flash 是布尔开关，旧的 "enable-system-flash=false"
+            //    写法无效；本意是「不启用」，直接不 Append 即为关闭，无需任何开关。
             command_line->AppendSwitch("enable-widevine-cdm");
             command_line->AppendSwitch("use-fake-ui-for-media-stream");
             command_line->AppendSwitchWithValue("disable-features",
                 "BlockInsecurePrivateNetworkRequests,IsolateOrigins,site-per-process");
+            // 视频解码相关特征：
+            //   PlatformHEVCDecoderSupport —— 启用 H.265/HEVC 平台硬解（Windows 走 MediaFoundation）
+            //   MediaFoundationVideoCapture —— 采集走 MF
+            //   MediaFoundationClearPlayback / D3D11VideoDecoder —— 让 MF/D3D11 视频解码管线生效，
+            //     H.264 / H.265 走 GPU 硬解，避免软解卡顿与「放不出来」。
             command_line->AppendSwitchWithValue("enable-features",
-                "MediaFoundationVideoCapture,VaapiVideoDecoder,PlatformHEVCDecoderSupport");
+                "MediaFoundationVideoCapture,VaapiVideoDecoder,PlatformHEVCDecoderSupport,"
+                "MediaFoundationClearPlayback,D3D11VideoDecoder");
             command_line->AppendSwitchWithValue("user-agent",
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                 "(KHTML, like Gecko) Chrome/146.0.7680.179 Safari/537.36");
@@ -845,7 +874,7 @@ namespace
             CEF_REQUIRE_UI_THREAD();
             chrome_trace("osr OnAfterCreated");
             browser_ = browser;
-            browser_->GetHost()->SetWindowlessFrameRate(90);
+            browser_->GetHost()->SetWindowlessFrameRate(primary_display_refresh_hz());
             if (ready_cb_) ready_cb_();
             if (!current_url_.empty())
             {
@@ -861,7 +890,23 @@ namespace
             (void)browser;
             browser_ = nullptr;
         }
-        void OnLoadEnd(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int) override { chrome_trace("osr OnLoadEnd"); }
+        void OnLoadEnd(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, int) override
+        {
+            chrome_trace("osr OnLoadEnd");
+            // 注入编解码器探测：结果经 OnConsoleMessage 落到 trace，用于诊断
+            // 「不支持 HTML5 播放器」是否因 H.264/AAC/HEVC 解码器未编入 libcef。
+            if (frame && frame->IsMain())
+            {
+                frame->ExecuteJavaScript(
+                    L"(function(){try{var v=document.createElement('video');"
+                    L"console.log('[otter media] h264=' + v.canPlayType('video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"') + "
+                    L"', webm=' + v.canPlayType('video/webm; codecs=\"vp9, opus\"') + "
+                    L"', hevc=' + v.canPlayType('video/mp4; codecs=\"hvc1.1.6.L93.B0\"') + "
+                    L"', mse_h264=' + (!!window.MediaSource && MediaSource.isTypeSupported('video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"')));"
+                    L"}catch(e){console.log('[otter media] probe failed ' + e);}})();",
+                    frame->GetURL(), 0);
+            }
+        }
 
         void OnBeforeContextMenu(CefRefPtr<CefBrowser>,
                                  CefRefPtr<CefFrame>,
@@ -1276,7 +1321,8 @@ public:
             info.external_begin_frame_enabled = false;
             CefBrowserSettings settings;
             settings.background_color = CefColorSetARGB(0, 0, 0, 0);
-            settings.windowless_frame_rate = 90;
+            // 对齐主显示器刷新率，消除固定 90Hz 与 60Hz 屏的拍频卡顿。
+            settings.windowless_frame_rate = primary_display_refresh_hz();
             state->client = new OffscreenChromeClient(handler, width, height,
                 [self, state](int frame_width, int frame_height, const void* buffer, int stride, const CefRenderHandler::RectList& dirty_rects) {
                     if (state->alive.load())
@@ -1528,16 +1574,32 @@ private:
         if (frame_logs.fetch_add(1) < 6)
             chrome_trace("osr update_frame");
         if (!buffer || width <= 0 || height <= 0 || stride < width * 4) return;
-        auto previous = frame_snapshot();
         auto frame = std::make_shared<ChromeFrameSnapshot>();
         frame->width = width;
         frame->height = height;
         frame->stride = width * 4;
         frame->pixels.resize(static_cast<size_t>(frame->stride) * static_cast<size_t>(frame->height));
         const auto* src = static_cast<const uint8_t*>(buffer);
-        if (previous && previous->width == width && previous->height == height && previous->stride == frame->stride)
-            frame->pixels = previous->pixels;
 
+        // CEF 的 OnPaint / OnAcceleratedPaint 每次都交付「完整一帧」（src 含整幅图像），
+        // 因此直接从 src 整帧拷贝即可。旧实现先 frame->pixels = previous->pixels
+        // 复制上一帧、再用脏矩形覆盖，等于每帧多做一次全帧 CPU 拷贝——纯属浪费。
+        // 这里改为：一次性整帧拷贝（stride 紧凑时单次 memcpy，否则逐行）。
+        if (stride == frame->stride)
+        {
+            std::memcpy(frame->pixels.data(), src,
+                        static_cast<size_t>(frame->stride) * static_cast<size_t>(height));
+        }
+        else
+        {
+            for (int y = 0; y < height; ++y)
+                std::memcpy(frame->pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(frame->stride),
+                            src + static_cast<size_t>(y) * static_cast<size_t>(stride),
+                            static_cast<size_t>(frame->stride));
+        }
+
+        // 脏矩形仅用于下游 cmd_draw_bitmap_bgra_cached 的「增量上传 GPU」提示，
+        // 不再参与像素拷贝。无脏矩形信息时上报整帧。
         std::vector<BitmapUpdateRect> updates;
         updates.reserve(dirty_rects.size());
         for (const auto& rect : dirty_rects)
@@ -1547,25 +1609,10 @@ private:
             int x1 = std::clamp(rect.x + rect.width, 0, width);
             int y1 = std::clamp(rect.y + rect.height, 0, height);
             if (x1 <= x0 || y1 <= y0) continue;
-            const int copy_width = (x1 - x0) * 4;
-            for (int y = y0; y < y1; ++y)
-            {
-                std::memcpy(frame->pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(frame->stride) + static_cast<size_t>(x0) * 4u,
-                            src + static_cast<size_t>(y) * static_cast<size_t>(stride) + static_cast<size_t>(x0) * 4u,
-                            static_cast<size_t>(copy_width));
-            }
             updates.push_back(BitmapUpdateRect{ x0, y0, x1 - x0, y1 - y0 });
         }
         if (updates.empty())
-        {
-            for (int y = 0; y < frame->height; ++y)
-            {
-                std::memcpy(frame->pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(frame->stride),
-                            src + static_cast<size_t>(y) * static_cast<size_t>(stride),
-                            static_cast<size_t>(frame->stride));
-            }
             updates.push_back(BitmapUpdateRect{ 0, 0, width, height });
-        }
         frame->dirty_rects = std::move(updates);
         std::lock_guard<std::mutex> lock(frame_mutex_);
         width_ = width;
@@ -1693,8 +1740,8 @@ void OtterChromeNode::use_shared_texture(bool enable)
     g_use_shared_texture = enable;
 }
 
-OtterChromeNode::OtterChromeNode(HWND parent) : impl_(new Impl(parent)) {}
-OtterChromeNode::~OtterChromeNode() { delete impl_; }
+OtterChromeNode::OtterChromeNode(HWND parent) : impl_(std::make_unique<Impl>(parent)) {}
+OtterChromeNode::~OtterChromeNode() = default;  // unique_ptr 自动析构 Impl（此处 Impl 已是完整类型）
 void OtterChromeNode::set_query_handler(QueryHandler handler) { impl_->set_query_handler(std::move(handler)); }
 void OtterChromeNode::show(bool visible) { impl_->show(visible); }
 void OtterChromeNode::set_bounds(int x, int y, int width, int height) { impl_->set_bounds(x, y, width, height); }

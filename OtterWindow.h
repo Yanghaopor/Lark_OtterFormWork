@@ -636,9 +636,7 @@ namespace Otter
 
                 anim_manager_.tick(dt);  // 更新动画
                 canvas_.tick(dt);
-                renderer().begin_frame(frame_clear_color());
-                canvas_.flush(renderer());
-                renderer().end_frame();
+                render_one_frame();
 
                 // ── 帧率控制 ──────────────────────────────────────
                 if (target_fps_ > 0)
@@ -791,6 +789,21 @@ namespace Otter
             renderer_->set_resize_clear_color(frame_clear_color());
             renderer_->set_color_key_mode(color_key_mode_);
             renderer_->set_vsync(vsync_);  // 应用 VSync（默认开启，降低 GPU 占用）
+        }
+
+        // 渲染一帧，自动处理 D2D 设备丢失恢复
+        void render_one_frame()
+        {
+            renderer().begin_frame(frame_clear_color());
+            canvas_.flush(renderer());
+            if (!renderer().end_frame())
+            {
+                // 设备丢失（D2DERR_RECREATE_TARGET），自动重建渲染器
+                OTTER_LOG_WARN("renderer", "device lost, recreating render target");
+                initialize_renderer();
+                // 重试：重新渲染本帧
+                render_one_frame();
+            }
         }
 
         void update_auto_scroll()
@@ -1210,9 +1223,7 @@ namespace Otter
 
                     // 立即重绘一帧，避免任何颜色闪烁
                     // 使用正确的 clear_color_ 而非默认颜色
-                    renderer().begin_frame(frame_clear_color());
-                    canvas_.flush(renderer());
-                    renderer().end_frame();
+                    render_one_frame();
                 }
                 return 0;
             }
@@ -1280,9 +1291,7 @@ namespace Otter
                 is_dragging_ = false;
                 KillTimer(hwnd_, 1);
                 // 立即重绘一帧，确保内容正确
-                renderer().begin_frame(frame_clear_color());
-                canvas_.flush(renderer());
-                renderer().end_frame();
+                render_one_frame();
                 return 0;
 
             case WM_TIMER:
@@ -1298,9 +1307,7 @@ namespace Otter
                     dt = std::fmin(dt, 0.1f);
                     anim_manager_.tick(dt);
                     canvas_.tick(dt);
-                    renderer().begin_frame(frame_clear_color());
-                    canvas_.flush(renderer());
-                    renderer().end_frame();
+                    render_one_frame();
                     return 0;
                 }
                 if (wp == 2 && glass_enabled_ && keep_glass_active_on_blur_)
@@ -1326,9 +1333,7 @@ namespace Otter
                     dt = std::fmin(dt, 0.1f);
                     anim_manager_.tick(dt);  // 更新动画
                     canvas_.tick(dt);
-                    renderer().begin_frame(frame_clear_color());
-                    canvas_.flush(renderer());
-                    renderer().end_frame();
+                    render_one_frame();
                 }
                 return DefWindowProcW(hwnd_, WM_MOVING, wp, lp);
             }
@@ -1368,9 +1373,7 @@ namespace Otter
                     // 立即渲染更新后的内容（resize 期间也需要实时更新）
                     anim_manager_.tick(0.016f);
                     canvas_.tick(0.016f);
-                    renderer().begin_frame(frame_clear_color());
-                    canvas_.flush(renderer());
-                    renderer().end_frame();
+                    render_one_frame();
                 }
                 return DefWindowProcW(hwnd_, WM_SIZING, wp, lp);
             }

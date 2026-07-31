@@ -1,0 +1,3 @@
+// android/settings.gradle —— 项目模块声明
+rootProject.name = 'OtterFrameworkAndroid'
+include ':app'

@@ -1,0 +1,55 @@
+// ============================================================
+//  android/app/build.gradle —— 应用模块构建脚本
+// ============================================================
+// 纯 native 应用（NativeActivity）：无 Java/Kotlin 源码，
+// 通过 externalNativeBuild 调用 CMake 编译 libotter_app.so。
+// ============================================================
+apply plugin: 'com.android.application'
+
+android {
+    namespace 'com.otter.framework'
+    compileSdk 34
+    ndkVersion '26.3.11579264'
+
+    defaultConfig {
+        applicationId 'com.otter.framework'
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+
+        externalNativeBuild {
+            cmake {
+                cppFlags '-std=c++20', '-frtti', '-fexceptions'
+                arguments '-DANDROID_STL=c++_shared'
+            }
+        }
+
+        // 构建的 ABI（覆盖真机与模拟器）
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+
+    buildTypes {
+        debug {
+            debuggable true
+        }
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug   // 示例：用 debug 签名
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

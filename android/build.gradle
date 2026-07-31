@@ -1,0 +1,20 @@
+// ============================================================
+//  android/build.gradle —— 根项目构建脚本
+// ============================================================
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        // AGP 8.5.x 兼容 JDK 17/21、Gradle 8.7+
+        classpath 'com.android.tools.build:gradle:8.5.2'
+    }
+}
+
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}

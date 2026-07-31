@@ -130,10 +130,12 @@ namespace Otter
         if (needed < static_cast<int>(sizeof(stack_buffer)))
             return stack_buffer;
 
+        // 用独立的 va_list 进行第二次格式化，避免 re-va_start 的未定义行为
         std::string result(static_cast<size_t>(needed) + 1u, '\0');
-        va_start(args, format);
-        std::vsnprintf(result.data(), result.size(), format, args);
-        va_end(args);
+        va_list args2;
+        va_start(args2, format);
+        std::vsnprintf(result.data(), result.size(), format, args2);
+        va_end(args2);
         result.resize(static_cast<size_t>(needed));
         return result;
     }

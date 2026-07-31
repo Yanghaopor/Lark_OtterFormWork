@@ -1,0 +1,12 @@
+[
+{
+  "directory": "D:/AllPorject/OtterCreat4.0/OtterFrameworkStandalone/android/app/.cxx/Debug/6o52103o/x86_64",
+  "command": "C:\\Users\\OME\\AppData\\Local\\Android\\Sdk\\ndk\\26.3.11579264\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\clang.exe --target=x86_64-none-linux-android24 --sysroot=C:/Users/OME/AppData/Local/Android/Sdk/ndk/26.3.11579264/toolchains/llvm/prebuilt/windows-x86_64/sysroot -IC:/Users/OME/AppData/Local/Android/Sdk/ndk/26.3.11579264/sources/android/native_app_glue -g -DANDROID -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -D_FORTIFY_SOURCE=2 -Wformat -Werror=format-security  -fno-limit-debug-info  -fPIC -o CMakeFiles\\native_app_glue.dir\\C_\\Users\\OME\\AppData\\Local\\Android\\Sdk\\ndk\\26.3.11579264\\sources\\android\\native_app_glue\\android_native_app_glue.c.o -c C:\\Users\\OME\\AppData\\Local\\Android\\Sdk\\ndk\\26.3.11579264\\sources\\android\\native_app_glue\\android_native_app_glue.c",
+  "file": "C:\\Users\\OME\\AppData\\Local\\Android\\Sdk\\ndk\\26.3.11579264\\sources\\android\\native_app_glue\\android_native_app_glue.c"
+},
+{
+  "directory": "D:/AllPorject/OtterCreat4.0/OtterFrameworkStandalone/android/app/.cxx/Debug/6o52103o/x86_64",
+  "command": "C:\\Users\\OME\\AppData\\Local\\Android\\Sdk\\ndk\\26.3.11579264\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\clang++.exe --target=x86_64-none-linux-android24 --sysroot=C:/Users/OME/AppData/Local/Android/Sdk/ndk/26.3.11579264/toolchains/llvm/prebuilt/windows-x86_64/sysroot -Dotter_app_EXPORTS -ID:/AllPorject/OtterCreat4.0/OtterFrameworkStandalone -IC:/Users/OME/AppData/Local/Android/Sdk/ndk/26.3.11579264/sources/android/native_app_glue -g -DANDROID -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -D_FORTIFY_SOURCE=2 -Wformat -Werror=format-security  -std=c++20 -frtti -fexceptions -fno-limit-debug-info  -fPIC -std=c++20 -o CMakeFiles\\otter_app.dir\\android_main.cpp.o -c D:\\AllPorject\\OtterCreat4.0\\OtterFrameworkStandalone\\android\\app\\src\\main\\cpp\\android_main.cpp",
+  "file": "D:\\AllPorject\\OtterCreat4.0\\OtterFrameworkStandalone\\android\\app\\src\\main\\cpp\\android_main.cpp"
+}
+]

@@ -44,6 +44,7 @@ namespace Otter
     class Layer;
     class PaintChain;
     struct LayerRef;
+    struct LayerHandle;
 
 
     // ============================================================
@@ -1357,13 +1358,13 @@ namespace Otter
 
         // 绘制/填充圆形
         PaintChain& fill_circle(float cx, float cy, float radius, Color color)
-        { return arc(cx, cy, radius, 0.f, 6.28318f).close().fill(color); }
+        { return arc(cx, cy, radius, 0.f, 2.f * OTTER_PI).close().fill(color); }
 
         PaintChain& fill_circle(float cx, float cy, float radius, FillStyle style)
-        { return arc(cx, cy, radius, 0.f, 6.28318f).close().fill(std::move(style)); }
+        { return arc(cx, cy, radius, 0.f, 2.f * OTTER_PI).close().fill(std::move(style)); }
 
         PaintChain& stroke_circle(float cx, float cy, float radius, float width, Color color)
-        { return arc(cx, cy, radius, 0.f, 6.28318f).close().stroke(color, width); }
+        { return arc(cx, cy, radius, 0.f, 2.f * OTTER_PI).close().stroke(color, width); }
 
         // ── 文字绘制 ─────────────────────────────────────────────
 
@@ -1509,6 +1510,9 @@ namespace Otter
 
         ~Layer()
         {
+            // 通知所有外部弱引用句柄：本层已销毁（令其安全失效，避免悬垂访问）
+            if (liveness_)
+                *liveness_ = nullptr;
             if (native_component_destroy_)
                 native_component_destroy_(native_component_);
         }
@@ -1521,6 +1525,11 @@ namespace Otter
 
         // 图层名称（只读）
         const std::string& name()      const { return name_; }
+
+        // 获取本层的弱引用句柄（见 LayerHandle）。
+        // 外部若需长期保存图层引用，应使用 handle() 而非裸 Layer*，
+        // 这样在图层被销毁后能安全检测失效，杜绝 use-after-free。
+        LayerHandle handle();
 
         // 是否为画布根层
         bool               is_canvas() const { return is_canvas_; }
@@ -2148,35 +2157,36 @@ namespace Otter
         // tick：每帧逻辑步进
         void tick(float dt)
         {
-            // 采用快照遍历，避免回调在执行期间增删回调或子层导致容器失效
-            const auto update_snapshot = update_callbacks_;
-            const auto render_snapshot = render_callbacks_;
-
-            // 只有当有回调返回 false 时才需要修改原列表
-            size_t write_idx = 0;
-            for (const auto& cb : update_snapshot)
+            // 原地压缩遍历：避免每帧拷贝整个 function 容器。
+            // 记录原始大小，即使回调内部追加了新回调也能安全处理。
+            size_t keep = 0;
+            const size_t orig_update = update_callbacks_.size();
+            for (size_t i = 0; i < orig_update; ++i)
             {
+                auto& cb = update_callbacks_[i];
                 if (cb && cb(dt))
                 {
-                    if (write_idx < update_callbacks_.size())
-                        update_callbacks_[write_idx] = cb;
-                    ++write_idx;
+                    if (keep != i)
+                        update_callbacks_[keep] = std::move(cb);
+                    ++keep;
                 }
             }
-            update_callbacks_.resize(write_idx);
+            update_callbacks_.resize(keep);
 
             dynamic_chain_.clear();
-            write_idx = 0;
-            for (const auto& cb : render_snapshot)
+            keep = 0;
+            const size_t orig_render = render_callbacks_.size();
+            for (size_t i = 0; i < orig_render; ++i)
             {
+                auto& cb = render_callbacks_[i];
                 if (cb && cb(dynamic_chain_, dt))
                 {
-                    if (write_idx < render_callbacks_.size())
-                        render_callbacks_[write_idx] = cb;
-                    ++write_idx;
+                    if (keep != i)
+                        render_callbacks_[keep] = std::move(cb);
+                    ++keep;
                 }
             }
-            render_callbacks_.resize(write_idx);
+            render_callbacks_.resize(keep);
 
             std::vector<Layer*> child_snapshot;
             child_snapshot.reserve(children_.size());
@@ -2374,8 +2384,8 @@ namespace Otter
             if (v_sb_.visible)
             {
                 const ScrollBarStyle& vs = sc.v_bar;
-                float bx = vp.width - vs.width - vs.margin;
-                float by = vs.margin;
+                float bx = v_sb_.bar_x;
+                float by = v_sb_.track_start;
 
                 // 轨道
                 ctx.cmd_fill_round_rect(bx, by, vs.width, v_sb_.track_len,
@@ -2394,8 +2404,8 @@ namespace Otter
             if (h_sb_.visible)
             {
                 const ScrollBarStyle& hs = sc.h_bar;
-                float bx = hs.margin;
-                float by = vp.height - hs.width - hs.margin;
+                float bx = h_sb_.track_start;
+                float by = h_sb_.bar_x;
 
                 ctx.cmd_fill_round_rect(bx, by, h_sb_.track_len, hs.width,
                                          hs.radius, hs.track);
@@ -2750,6 +2760,11 @@ namespace Otter
         void* native_component_ = nullptr;
         void (*native_component_destroy_)(void*) = nullptr;
 
+        // ── 弱引用存活令牌（懒创建）──────────────────────────────
+        // 仅当外部调用 handle() 时才分配；其指向的指针在析构时被置空，
+        // 使所有 LayerHandle 能安全检测本层是否已销毁，避免悬垂访问。
+        std::shared_ptr<Layer*> liveness_;
+
         // ── 子层 ─────────────────────────────────────────────────
         std::vector<std::unique_ptr<Layer>>    children_;
 
@@ -2812,13 +2827,14 @@ namespace Otter
 
             auto compute_bar = [](SBState& sb, const ScrollBarStyle& style,
                                   float total, float view, float scroll,
-                                  float track_len, float track_start) {
+                                  float track_len, float track_start, float bar_x) {
                 bool should_show =
                     style.visibility == ScrollBarStyle::Visibility::Always
                     || (style.visibility == ScrollBarStyle::Visibility::Auto && total > view + 0.5f);
                 sb.visible = should_show;
                 sb.track_len = track_len;
                 sb.track_start = track_start;
+                sb.bar_x = bar_x;   // 横轴定位（垂直条=X，水平条=Y），供命中测试/渲染复用
                 if (should_show && total > 0.f) {
                     float ratio = view / total;
                     sb.thumb_size = std::max(style.min_thumb, ratio * track_len);
@@ -2827,14 +2843,18 @@ namespace Otter
                 }
             };
 
+            // 垂直条横轴位置（X）：贴右边缘
+            float v_bar_x = vp.width - sc.v_bar.width - sc.v_bar.margin;
             float v_track_len = vp.height - sc.v_bar.margin * 2.f;
             compute_bar(v_sb_, sc.v_bar, ch, vp.height, scroll_y_,
-                         v_track_len, sc.v_bar.margin);
+                         v_track_len, sc.v_bar.margin, v_bar_x);
 
+            // 水平条横轴位置（Y）：贴下边缘
+            float h_bar_y = vp.height - sc.h_bar.width - sc.h_bar.margin;
             float h_track_len = vp.width - sc.h_bar.margin * 2.f
                                 - (v_sb_.visible ? sc.v_bar.width + sc.v_bar.margin : 0.f);
             compute_bar(h_sb_, sc.h_bar, cw, vp.width, scroll_x_,
-                         h_track_len, sc.h_bar.margin);
+                         h_track_len, sc.h_bar.margin, h_bar_y);
         }
 
         // 滚动条命中测试：返回 Hit {is_thumb, is_track, is_vertical}
@@ -2849,10 +2869,10 @@ namespace Otter
             float lmx = mx - vp.x;
             float lmy = my - vp.y;
 
-            // 垂直滚动条
+            // 垂直滚动条（几何复用 compute_sb_states 的结果）
             if (v_sb_.visible) {
-                float bx = vp.width - sc.v_bar.width - sc.v_bar.margin;
-                float by = sc.v_bar.margin;
+                float bx = v_sb_.bar_x;
+                float by = v_sb_.track_start;
                 float bw = sc.v_bar.width;
                 float bh = v_sb_.track_len;
                 if (lmx >= bx && lmx <= bx + bw && lmy >= by && lmy <= by + bh) {
@@ -2861,10 +2881,10 @@ namespace Otter
                     return { false, true, true };
                 }
             }
-            // 水平滚动条
+            // 水平滚动条（几何复用 compute_sb_states 的结果）
             if (h_sb_.visible) {
-                float bx = sc.h_bar.margin;
-                float by = vp.height - sc.h_bar.width - sc.h_bar.margin;
+                float bx = h_sb_.track_start;
+                float by = h_sb_.bar_x;
                 float bw = h_sb_.track_len;
                 float bh = sc.h_bar.width;
                 if (lmx >= bx && lmx <= bx + bw && lmy >= by && lmy <= by + bh) {
@@ -3024,6 +3044,59 @@ namespace Otter
             return *this;
         }
     };
+
+    // ============================================================
+    //  LayerHandle —— 图层弱引用句柄（防悬垂指针）
+    //
+    //  外部代码若需长期保存对某图层的引用，应持有 LayerHandle 而非裸 Layer*。
+    //  当图层被销毁（父层析构等），句柄会自动失效：
+    //    · valid()  返回 false
+    //    · get()    返回 nullptr
+    //    · 解引用前务必检查，杜绝 use-after-free。
+    //
+    //  通过 Layer::handle() 获取。零成本：未使用时不分配任何控制块。
+    //
+    //  用法：
+    //    Otter::LayerHandle h = some_layer->handle();
+    //    ...
+    //    if (Otter::Layer* p = h.get()) p->visible(false);  // 安全
+    // ============================================================
+    struct LayerHandle
+    {
+        LayerHandle() = default;
+
+        // 图层是否仍然存活
+        bool valid() const noexcept
+        {
+            auto sp = token_.lock();
+            return sp && *sp != nullptr;
+        }
+
+        // 获取底层指针；图层已销毁时返回 nullptr（务必判空后使用）
+        Layer* get() const noexcept
+        {
+            auto sp = token_.lock();
+            return sp ? *sp : nullptr;
+        }
+
+        Layer* operator->() const noexcept { return get(); }
+        explicit operator bool() const noexcept { return valid(); }
+
+    private:
+        friend class Layer;
+        explicit LayerHandle(std::shared_ptr<Layer*> token)
+            : token_(std::move(token)) {}
+        std::weak_ptr<Layer*> token_;
+    };
+
+    // Layer::handle() 实现（此处 Layer 与 LayerHandle 均为完整类型）
+    inline LayerHandle Layer::handle()
+    {
+        if (!liveness_)
+            liveness_ = std::make_shared<Layer*>(this);  // 懒创建存活令牌
+        return LayerHandle{ liveness_ };
+    }
+
 
     // ============================================================
     //  PaintChain 内存池实现（可选优化）

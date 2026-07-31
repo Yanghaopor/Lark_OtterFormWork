@@ -51,7 +51,7 @@ namespace Otter
 
     private:
         class Impl;
-        Impl* impl_ = nullptr;
+        std::unique_ptr<Impl> impl_;  // PIMPL：unique_ptr 自动管理生命周期，避免裸 new/delete
     };
 
     class OtterWebView2Layer : public IBrowserLayer

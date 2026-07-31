@@ -264,6 +264,20 @@ namespace Otter::Online
 
         bool valid() const { return socket_ != Platform::invalid_socket; }
 
+        // 等待 socket 可读（使用 select），超时返回 false。
+        // 替换忙等 sleep 轮询，降低空载 CPU 占用。
+        bool wait_readable(int timeout_ms) const
+        {
+            if (!valid()) return false;
+            fd_set fds;
+            FD_ZERO(&fds);
+            FD_SET(socket_, &fds);
+            timeval tv;
+            tv.tv_sec  = timeout_ms / 1000;
+            tv.tv_usec = (timeout_ms % 1000) * 1000;
+            return ::select(static_cast<int>(socket_) + 1, &fds, nullptr, nullptr, &tv) > 0;
+        }
+
         int send_to(const Endpoint& endpoint, const void* data, size_t size) const
         {
             if (!valid() || !data || size == 0) return Platform::socket_error;
@@ -374,6 +388,11 @@ namespace Otter::Online
             uint8_t buffer[1024]{};
             while (detail::now_ms() < deadline)
             {
+                // 用 select 等待，剩余时间 = 到 deadline 的毫秒数
+                const uint64_t remaining = deadline - detail::now_ms();
+                if (remaining == 0) break;
+                socket.wait_readable(static_cast<int>(std::min(remaining, uint64_t(200))));
+
                 Endpoint from;
                 const int received = socket.recv_from(buffer, sizeof(buffer), from);
                 if (received >= 20 && parse_response(buffer, static_cast<size_t>(received), result.mapped))
@@ -381,7 +400,6 @@ namespace Otter::Online
                     result.ok = true;
                     return result;
                 }
-                Platform::sleep_ms(10);
             }
             return result;
         }
@@ -537,7 +555,8 @@ namespace Otter::Online
             uint64_t peer_timeout_ms = 30000;
         };
 
-        explicit RendezvousServer(Config config = {}) : config_(config) {}
+        RendezvousServer() = default;
+        explicit RendezvousServer(Config config) : config_(config) {}
         ~RendezvousServer() { stop(); }
 
         bool start()
@@ -591,13 +610,17 @@ namespace Otter::Online
             uint8_t buffer[65536]{};
             while (running_)
             {
+                // 用 select 等待数据到达，500ms 超时后执行 cleanup
+                if (!socket_.wait_readable(500))
+                {
+                    cleanup();
+                    continue;
+                }
+
                 Endpoint from;
                 const int received = socket_.recv_from(buffer, sizeof(buffer), from);
                 if (received <= 0)
-                {
-                    Platform::sleep_ms(4);
                     continue;
-                }
 
                 Packet packet;
                 if (!decode_packet(buffer, static_cast<size_t>(received), packet))
@@ -757,7 +780,10 @@ namespace Otter::Online
             {
                 StunResult stun = StunClient::query(socket_, config_.stun_host, config_.stun_port);
                 if (stun.ok)
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
                     mapped_ = stun.mapped;
+                }
             }
 
             running_ = true;
@@ -777,25 +803,58 @@ namespace Otter::Online
         uint64_t peer_id() const { return config_.peer_id; }
         uint64_t session() const { return config_.session; }
         Endpoint local_endpoint() const { return local_; }
-        std::optional<Endpoint> mapped_endpoint() const { return mapped_; }
+        std::optional<Endpoint> mapped_endpoint() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return mapped_;
+        }
+
+        // ── 事件投递到主线程 ─────────────────────────────────────
+        // 网络回调（on_connected / on_data）原本在 worker 线程直接触发，
+        // 若用户在回调里操作图层树/UI 会与主线程渲染产生数据竞争。
+        // 现改为：worker 线程把事件入队，主线程定期调用 poll_events() 安全消费。
+        //
+        // 用法（在主循环每帧调用一次）：
+        //   peer.poll_events();
+        void poll_events()
+        {
+            std::vector<Event> drained;
+            {
+                std::lock_guard<std::mutex> lock(event_mutex_);
+                drained.swap(event_queue_);
+            }
+            for (auto& ev : drained)
+            {
+                if (ev.kind == Event::Connected) { if (on_connected_) on_connected_(ev.endpoint); }
+                else                              { if (on_data_) on_data_(std::move(ev.payload), ev.peer); }
+            }
+        }
 
         bool send(const void* data, size_t size)
         {
             if (!data || size == 0 || size > 60000)
                 return false;
 
+            uint64_t peer_snapshot;
+            Endpoint direct_snapshot;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                peer_snapshot   = remote_peer_;
+                direct_snapshot = remote_direct_;
+            }
+
             Packet packet;
             packet.type = direct_connected_ ? MessageType::Data : MessageType::Relay;
             packet.session = config_.session;
             packet.from = config_.peer_id;
-            packet.to = remote_peer_;
+            packet.to = peer_snapshot;
             packet.seq = ++seq_;
             packet.payload.assign(
                 reinterpret_cast<const uint8_t*>(data),
                 reinterpret_cast<const uint8_t*>(data) + size);
 
             const auto bytes = encode_packet(packet);
-            const Endpoint target = direct_connected_ ? remote_direct_ : server_;
+            const Endpoint target = direct_connected_ ? direct_snapshot : server_;
             return socket_.send_to(target, bytes.data(), bytes.size()) > 0;
         }
 
@@ -825,6 +884,9 @@ namespace Otter::Online
                     last_punch = now;
                 }
 
+                // 用 select 等待数据（100ms 超时），替代忙等轮询
+                socket_.wait_readable(100);
+
                 Endpoint from;
                 const int received = socket_.recv_from(buffer, sizeof(buffer), from);
                 if (received > 0)
@@ -835,10 +897,6 @@ namespace Otter::Online
                     {
                         handle_packet(packet, from);
                     }
-                }
-                else
-                {
-                    Platform::sleep_ms(4);
                 }
             }
         }
@@ -886,26 +944,49 @@ namespace Otter::Online
                 update_candidates(packet.payload);
                 break;
             case MessageType::Punch:
-                remote_peer_ = packet.from;
-                remote_direct_ = from;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    remote_peer_ = packet.from;
+                    remote_direct_ = from;
+                }
                 direct_connected_ = true;
                 send_punch_ack(packet.from, from);
-                if (on_connected_) on_connected_(from);
+                enqueue_connected(from);  // 投递到主线程，不在 worker 线程直接回调
                 break;
             case MessageType::PunchAck:
-                remote_peer_ = packet.from;
-                remote_direct_ = from;
-                if (!direct_connected_ && on_connected_) on_connected_(from);
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    remote_peer_ = packet.from;
+                    remote_direct_ = from;
+                }
+                if (!direct_connected_) enqueue_connected(from);
                 direct_connected_ = true;
                 break;
             case MessageType::Data:
             case MessageType::RelayData:
-                remote_peer_ = packet.from;
-                if (on_data_) on_data_(packet.payload, packet.from);
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    remote_peer_ = packet.from;
+                }
+                enqueue_data(packet.payload, packet.from);
                 break;
             default:
                 break;
             }
+        }
+
+        // 入队连接事件（worker 线程调用，主线程 poll_events 消费）
+        void enqueue_connected(const Endpoint& ep)
+        {
+            std::lock_guard<std::mutex> lock(event_mutex_);
+            event_queue_.push_back(Event{ Event::Connected, ep, {}, 0 });
+        }
+
+        // 入队数据事件
+        void enqueue_data(const std::vector<uint8_t>& payload, uint64_t peer)
+        {
+            std::lock_guard<std::mutex> lock(event_mutex_);
+            event_queue_.push_back(Event{ Event::Data, Endpoint{}, payload, peer });
         }
 
         void update_candidates(const std::vector<uint8_t>& payload)
@@ -969,7 +1050,18 @@ namespace Otter::Online
         std::atomic<uint32_t> seq_{ 0 };
         uint64_t remote_peer_ = 0;
         Endpoint remote_direct_;
-        std::mutex mutex_;
+        mutable std::mutex mutex_;        // 保护 remote_peer_ / remote_direct_ / mapped_
+
+        // ── 线程安全事件队列（worker 入队，主线程 poll_events 消费）──
+        struct Event
+        {
+            enum Kind { Connected, Data } kind;
+            Endpoint endpoint;             // Connected 用
+            std::vector<uint8_t> payload;  // Data 用
+            uint64_t peer = 0;             // Data 用
+        };
+        std::mutex event_mutex_;
+        std::vector<Event> event_queue_;
         std::vector<Candidate> candidates_;
         std::function<void(Endpoint)> on_connected_;
         std::function<void(std::vector<uint8_t>, uint64_t)> on_data_;
