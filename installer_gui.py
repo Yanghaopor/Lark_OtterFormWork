@@ -29,6 +29,26 @@ def resource_root() -> Path:
     return Path(__file__).resolve().parent
 
 
+def latest_update_log() -> Path | None:
+    update_docs = list(resource_root().glob("UPDATE_v*.md"))
+    if not update_docs:
+        return None
+
+    def version_key(path: Path) -> tuple[int, ...]:
+        version = path.stem.removeprefix("UPDATE_v")
+        try:
+            return tuple(int(part) for part in version.split("."))
+        except ValueError:
+            return ()
+
+    return max(update_docs, key=version_key)
+
+
+def latest_update_version() -> str:
+    update_doc = latest_update_log()
+    return update_doc.stem.removeprefix("UPDATE_") if update_doc else "未找到"
+
+
 def load_license_text() -> str:
     license_path = resource_root() / "LICENSE_APACHE_2_0.txt"
     try:
@@ -38,15 +58,13 @@ def load_license_text() -> str:
 
 
 def load_update_log_text() -> str:
-    # 自动选取最新版本的更新日志（按版本号排序取最大），不再硬编码具体版本。
-    root = resource_root()
-    update_docs = sorted(root.glob("UPDATE_v*.md"))
-    if not update_docs:
+    update_doc = latest_update_log()
+    if not update_doc:
         return "UPDATE log not found."
     try:
-        return update_docs[-1].read_text(encoding="utf-8")
+        return update_doc.read_text(encoding="utf-8")
     except OSError:
-        return f"{update_docs[-1].name} not found."
+        return f"{update_doc.name} not found."
 
 
 def relaunch_as_admin() -> bool:
@@ -125,7 +143,7 @@ class InstallerApp(tk.Tk):
 
         update_frame = tk.Frame(body, bg="white", highlightthickness=1, highlightbackground=BORDER)
         update_frame.pack(fill="x", pady=(0, 10))
-        tk.Label(update_frame, text="更新日志：v1.0.1", bg="white", fg=TEXT, font=("Microsoft YaHei UI", 11, "bold")).pack(anchor="w", padx=14, pady=(10, 6))
+        tk.Label(update_frame, text=f"更新日志：{latest_update_version()}", bg="white", fg=TEXT, font=("Microsoft YaHei UI", 11, "bold")).pack(anchor="w", padx=14, pady=(10, 6))
 
         update_wrap = tk.Frame(update_frame, bg="white")
         update_wrap.pack(fill="x", padx=14, pady=(0, 10))

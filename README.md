@@ -26,10 +26,12 @@ Otter 让你用最少的代码写出视觉效果精良的桌面应用。核心�
 - **图层树架构**：所有 UI 元素是树上的 `Layer` 节点，支持嵌套、变换、CSS 效果（背景/边框/圆角/模糊/羽化）
 - **绘画链**：声明式绘制 API — `move_to → line_to → arc → close → fill` 流式调用
 - **内置控件**：TextField / TextArea（含 Undo/Redo + 行号 + 富文本）/ ImageView / Checkbox / Dropdown / RadioButton 等
+- **高级文档编辑**：可选 `DocumentEditor`，提供 CJK 断行、文档级撤销、查找替换、中文输入规则与内联 IME
 - **网格布局**：CSS Grid 风格的 `Layout + LayoutPos` 声明式布局
 - **补间动画**：17 种 Easing 曲线，支持 translate/scale/rotate/opacity
 - **P2P 网络**：UDP + STUN + NAT 穿透 + Relay 中继（`OtterOnline.h`）
 - **浏览器嵌入**：CEF（离屏渲染，可透明混合）和 WebView2（原生子窗口）
+- **Responses 客户端**：可选 `Otter::AI` Windows/WinHTTP 客户端，支持 SSE、函数工具与结构化输出
 - **一键安装**：`OtterFrameworkInstaller.exe` 自动部署到 Visual Studio
 
 ---
@@ -90,7 +92,7 @@ OtterFrameworkStandalone/
 ├── OtterWindowFactory.h         ← 跨平台窗口工厂
 ├── OtterPortableOpenGLRenderer.h ← 便携 OpenGL 后端
 ├── OtterRaylibRenderer.h        ← Raylib 渲染后端
-├── app/                         ← 扩展组件（CEF/WebView2 Chrome 节点）
+├── app/                         ← 扩展组件（浏览器、DocumentEditor、OpenAI Responses）
 ├── platform/                    ← 平台后端（GLFW / Android）
 ├── examples/                    ← 可编译运行的示例
 ├── tests/                       ← 测试套件
@@ -128,8 +130,8 @@ python build_installer_exe.py
 
 - **API 速查**：本 README + `接口.md`
 - **完整手册**：`docs/` 目录（62 篇中文文档，覆盖窗口/图层/绘制/事件/布局/动画/控件/透明/混合/示例）
-- **AI 使用技能**：`.claude/skills/otter-framework/`（11 册参考 + 主入口，共 2000+ 行）
-- **版本日志**：`UPDATE_v*.md`（v1.0.1 → v1.0.7）
+- **AI 使用技能**：`.claude/skills/otter-framework/`（12 册参考 + 主入口，含高级文本与 Responses 指南）
+- **版本日志**：`UPDATE_v*.md`（v1.0.1 → v1.0.8）
 
 ---
 
@@ -137,6 +139,7 @@ python build_installer_exe.py
 
 | 版本 | 日期 | 关键变更 |
 |------|------|---------|
+| v1.0.8 | 2026-08 | 从 Project1 合并通用高级文本编辑组件（文档模型、中文输入、CJK 排版、文件读写、DocumentEditor）与可选 OpenAI Responses 客户端；窗口新增 DPI、Esc、按键/字符、Alt 热键与内联 IME 回调，无需应用替换 WNDPROC。详见 UPDATE_v1.0.8.md。 |
 | v1.0.7 | 2026-08 | **Claude 贡献**：format_log va_list UB 修复、D2D 画笔 LRU 缓存、D2D 设备丢失自动恢复、OpenGL 描边阴影支持、OpenGL 锥形渐变更平滑、OpenGL 缓存 LRU 限制、dwm_transparent 编译保护修复、OtterOnline select() 事件驱动替代忙等轮询、OtterOnline 数据竞争修复、剪贴板 RAII 保护、圆形 2*OTTER_PI 精度修复、tick() 回调原地压缩优化、行号标尺、Undo/Redo 栈、富文本 TextRun 模型、Tab 缩进、选区边缘自动滚动、项目清理。详见 UPDATE_v1.0.7.md |
 | v1.0.6 | 2025-05 | DPI 策略切换、高级渲染模式、VSync 默认开启、强制 GPU 模式、移除窗口背景闪烁 |
 | v1.0.5 | 2025-04 | 安装器自动更新记录、部署脚本路径修正、CEF 子进程初始化修复、默认字体规范化 |

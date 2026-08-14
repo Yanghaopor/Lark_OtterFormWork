@@ -29,6 +29,7 @@
 #include <string_view>
 #include <stdexcept>
 #include <memory>
+#include <vector>
 #include <profileapi.h>   // QueryPerformanceCounter
 #include <windowsx.h>     // GET_X_LPARAM / GET_Y_LPARAM / GET_WHEEL_DELTA_WPARAM
 #include <commctrl.h>     // EM_SETCUEBANNER
@@ -66,6 +67,49 @@
 #pragma comment(lib, "imm32")
 namespace Otter
 {
+    // Snapshot of an in-progress IME composition. The text is not committed
+    // yet and must not be inserted into the document until the result callback.
+    struct ImeComposition
+    {
+        std::wstring text;
+        int          caret       = 0;
+        int          target_begin = 0;
+        int          target_end   = 0;
+    };
+
+    // Extract the active conversion segment from IMM's per-character
+    // attributes. Kept public so headless tests can cover this logic.
+    inline void ime_target_span_from_attributes(const unsigned char* attributes,
+                                                int attribute_count,
+                                                int text_length,
+                                                int& out_begin,
+                                                int& out_end)
+    {
+        out_begin = 0;
+        out_end = text_length;
+        if (!attributes || attribute_count <= 0 || text_length <= 0)
+            return;
+
+        int limit = attribute_count < text_length ? attribute_count : text_length;
+        int begin = -1;
+        int end = -1;
+        for (int index = 0; index < limit; ++index)
+        {
+            bool is_target = attributes[index] == ATTR_TARGET_CONVERTED
+                          || attributes[index] == ATTR_TARGET_NOTCONVERTED;
+            if (is_target)
+            {
+                if (begin < 0) begin = index;
+                end = index + 1;
+            }
+        }
+        if (begin >= 0 && end > begin)
+        {
+            out_begin = begin;
+            out_end = end;
+        }
+    }
+
     class otterwindow : public IWindowBackend
     {
     public:
@@ -728,6 +772,72 @@ namespace Otter
             ime_cursor_cb_ = std::move(cb);
         }
 
+        // ── Native window message callbacks ───────────────────────
+        // These hooks expose the extensibility that otherwise requires unsafe
+        // WNDPROC subclassing. Returning true from an interceptor consumes the
+        // message before Otter's regular keyboard dispatch.
+        void on_dpi_changed(std::function<void(float)> cb)
+        {
+            dpi_changed_cb_ = std::move(cb);
+        }
+
+        void on_escape(std::function<bool()> cb)
+        {
+            escape_cb_ = std::move(cb);
+        }
+
+        void on_key_down(std::function<void(WPARAM, LPARAM)> cb)
+        {
+            key_down_notify_cb_ = std::move(cb);
+        }
+
+        void on_key_down_intercept(std::function<bool(WPARAM, LPARAM)> cb)
+        {
+            key_down_intercept_cb_ = std::move(cb);
+        }
+
+        void on_char_intercept(std::function<bool(WCHAR)> cb)
+        {
+            char_intercept_cb_ = std::move(cb);
+        }
+
+        void on_alt_hotkey(std::function<bool(WPARAM, LPARAM)> cb)
+        {
+            alt_hotkey_cb_ = std::move(cb);
+        }
+
+        // ── Inline IME composition ────────────────────────────────
+        // When the enabled callback returns true, Otter suppresses the system
+        // composition string, publishes uncommitted text here, and delivers
+        // committed text through on_ime_result().
+        void on_ime_composition(std::function<void(const ImeComposition&)> cb)
+        {
+            ime_composition_cb_ = std::move(cb);
+        }
+
+        void on_ime_result(std::function<void(const std::wstring&)> cb)
+        {
+            ime_result_cb_ = std::move(cb);
+        }
+
+        void on_ime_end(std::function<void()> cb)
+        {
+            ime_end_cb_ = std::move(cb);
+        }
+
+        void on_ime_inline_enabled(std::function<bool()> cb)
+        {
+            ime_inline_enabled_cb_ = std::move(cb);
+        }
+
+        void clear_ime_composition_callbacks()
+        {
+            ime_composition_cb_ = {};
+            ime_result_cb_ = {};
+            ime_end_cb_ = {};
+            ime_inline_enabled_cb_ = {};
+        }
+
         // 注册原始鼠标移动回调（在图层事件分发之前触发，适合跨图层拖拽）
         // cb(x, y, left_button_down)
         void on_raw_mouse_move(std::function<void(float,float,bool)> cb)
@@ -744,6 +854,17 @@ namespace Otter
             keyboard_key_up_cb_ = {};
             ime_cursor_cb_    = {};
             ImmAssociateContext(hwnd_, nullptr);
+        }
+
+        // Cancels an inline composition when its owning editor loses focus.
+        void cancel_ime_composition()
+        {
+            if (!hwnd_) return;
+            HIMC himc = ImmGetContext(hwnd_);
+            if (!himc) return;
+            ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+            ImmReleaseContext(hwnd_, himc);
+            if (ime_end_cb_) ime_end_cb_();
         }
 
         // ── 原生 Edit 控件回调（WM_CTLCOLOREDIT 和 WM_COMMAND 发给父窗口）
@@ -868,6 +989,19 @@ namespace Otter
         std::function<void()> keyboard_defocus_cb_;
         std::function<std::pair<float,float>()> ime_cursor_cb_;  // IME 光标位置回调
         std::function<void(float,float,bool)> raw_mouse_move_cb_; // 原始鼠标移动回调(x,y,left_down)
+        std::function<void(float)> dpi_changed_cb_;
+        std::function<bool()> escape_cb_;
+        std::function<void(WPARAM, LPARAM)> key_down_notify_cb_;
+        std::function<bool(WPARAM, LPARAM)> key_down_intercept_cb_;
+        std::function<bool(WCHAR)> char_intercept_cb_;
+        std::function<bool(WPARAM, LPARAM)> alt_hotkey_cb_;
+        std::function<void(const ImeComposition&)> ime_composition_cb_;
+        std::function<void(const std::wstring&)> ime_result_cb_;
+        std::function<void()> ime_end_cb_;
+        std::function<bool()> ime_inline_enabled_cb_;
+        bool suppress_next_sys_char_ = false;
+        WPARAM suppressed_alt_key_ = 0u;
+        bool suppressed_alt_key_released_ = false;
         HIMC             default_ime_context_ = nullptr;
 
         // 窗口生命周期回调
@@ -1099,6 +1233,103 @@ namespace Otter
         }
 
     private:
+        bool ime_inline_active() const
+        {
+            if (!ime_composition_cb_ && !ime_result_cb_)
+                return false;
+            return !ime_inline_enabled_cb_ || ime_inline_enabled_cb_();
+        }
+
+        void clear_suppressed_alt_key()
+        {
+            suppress_next_sys_char_ = false;
+            suppressed_alt_key_ = 0u;
+            suppressed_alt_key_released_ = false;
+        }
+
+        static std::wstring ime_string(HIMC himc, DWORD flag)
+        {
+            LONG byte_count = ImmGetCompositionStringW(himc, flag, nullptr, 0);
+            if (byte_count <= 0)
+                return std::wstring();
+
+            std::wstring text(static_cast<size_t>(byte_count) / sizeof(wchar_t), L'\0');
+            ImmGetCompositionStringW(himc, flag, &text[0], static_cast<DWORD>(byte_count));
+            return text;
+        }
+
+        void position_ime_windows(HIMC himc)
+        {
+            if (!ime_cursor_cb_) return;
+
+            std::pair<float, float> position = ime_cursor_cb_();
+            LONG x = static_cast<LONG>(position.first);
+            LONG y = static_cast<LONG>(position.second);
+
+            COMPOSITIONFORM composition_form{};
+            composition_form.dwStyle = CFS_POINT;
+            composition_form.ptCurrentPos.x = x;
+            composition_form.ptCurrentPos.y = y;
+            ImmSetCompositionWindow(himc, &composition_form);
+
+            CANDIDATEFORM candidate_form{};
+            candidate_form.dwIndex = 0;
+            candidate_form.dwStyle = CFS_CANDIDATEPOS;
+            candidate_form.ptCurrentPos.x = x;
+            candidate_form.ptCurrentPos.y = y;
+            ImmSetCandidateWindow(himc, &candidate_form);
+        }
+
+        bool handle_ime_composition(LPARAM lp)
+        {
+            if (!ime_inline_active()) return false;
+
+            HIMC himc = ImmGetContext(hwnd_);
+            if (!himc) return false;
+
+            if ((lp & GCS_RESULTSTR) != 0)
+            {
+                std::wstring result = ime_string(himc, GCS_RESULTSTR);
+                if (!result.empty() && ime_result_cb_)
+                    ime_result_cb_(result);
+            }
+
+            if ((lp & GCS_COMPSTR) != 0)
+            {
+                ImeComposition composition;
+                composition.text = ime_string(himc, GCS_COMPSTR);
+                LONG caret = ImmGetCompositionStringW(himc, GCS_CURSORPOS, nullptr, 0);
+                composition.caret = caret > 0 ? static_cast<int>(caret) : 0;
+
+                LONG attribute_count = ImmGetCompositionStringW(himc, GCS_COMPATTR, nullptr, 0);
+                if (attribute_count > 0)
+                {
+                    std::vector<unsigned char> attributes(
+                        static_cast<size_t>(attribute_count), 0u);
+                    ImmGetCompositionStringW(himc, GCS_COMPATTR, &attributes[0],
+                                             static_cast<DWORD>(attribute_count));
+                    ime_target_span_from_attributes(
+                        attributes.data(), static_cast<int>(attribute_count),
+                        static_cast<int>(composition.text.size()),
+                        composition.target_begin, composition.target_end);
+                }
+                else
+                {
+                    composition.target_begin = 0;
+                    composition.target_end = static_cast<int>(composition.text.size());
+                }
+
+                if (ime_composition_cb_)
+                    ime_composition_cb_(composition);
+                if (composition.text.empty() && ime_end_cb_)
+                    ime_end_cb_();
+            }
+
+            position_ime_windows(himc);
+            ImmReleaseContext(hwnd_, himc);
+            return true;
+        }
+
         // ── Win32 消息处理 ────────────────────────────────────────
         static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg,
                                         WPARAM wp, LPARAM lp)
@@ -1237,6 +1468,12 @@ namespace Otter
                     suggested->right  - suggested->left,
                     suggested->bottom - suggested->top,
                     SWP_NOZORDER | SWP_NOACTIVATE);
+                if (dpi_changed_cb_)
+                {
+                    UINT dpi = LOWORD(wp);
+                    float scale = dpi > 0u ? static_cast<float>(dpi) / 96.f : 1.f;
+                    dpi_changed_cb_(scale);
+                }
                 return 0;
             }
 
@@ -1268,6 +1505,7 @@ namespace Otter
             case WM_KILLFOCUS:
                 is_focused_ = false;
                 canvas_.reset_hover_recursive();
+                clear_suppressed_alt_key();
                 if (glass_enabled_ && keep_glass_active_on_blur_)
                 {
                     glass_active_refresh_ticks_ = 8;
@@ -1523,50 +1761,91 @@ namespace Otter
             }
 
             case WM_KEYDOWN:
-                if (wp == VK_ESCAPE) { running_ = false; DestroyWindow(hwnd_); }
+                if (wp == VK_ESCAPE)
+                {
+                    if (escape_cb_ && escape_cb_()) return 0;
+                    running_ = false;
+                    DestroyWindow(hwnd_);
+                    return 0;
+                }
+                if (key_down_intercept_cb_ && key_down_intercept_cb_(wp, lp)) return 0;
+                if (key_down_notify_cb_) key_down_notify_cb_(wp, lp);
                 if (keyboard_key_cb_ && keyboard_key_cb_(wp, lp)) return 0;
                 // Let DefWindowProcW handle WM_KEYDOWN so TranslateMessage can generate WM_CHAR
                 return DefWindowProcW(hwnd_, msg, wp, lp);
 
             case WM_SYSKEYDOWN:
+            {
+                if (suppress_next_sys_char_ && suppressed_alt_key_released_)
+                    clear_suppressed_alt_key();
+
+                bool alt_context = (GetKeyState(VK_MENU) & 0x8000) != 0
+                    || ((static_cast<ULONG_PTR>(lp) & (static_cast<ULONG_PTR>(1u) << 29)) != 0);
+                if (alt_context && alt_hotkey_cb_ && alt_hotkey_cb_(wp, lp))
+                {
+                    suppress_next_sys_char_ = true;
+                    suppressed_alt_key_ = wp;
+                    suppressed_alt_key_released_ = false;
+                    return 0;
+                }
+                if (key_down_intercept_cb_ && key_down_intercept_cb_(wp, lp)) return 0;
+                if (key_down_notify_cb_) key_down_notify_cb_(wp, lp);
                 if (keyboard_key_cb_ && keyboard_key_cb_(wp, lp)) return 0;
                 return DefWindowProcW(hwnd_, msg, wp, lp);
+            }
 
             case WM_KEYUP:
                 if (keyboard_key_up_cb_ && keyboard_key_up_cb_(wp, lp)) return 0;
                 return DefWindowProcW(hwnd_, msg, wp, lp);
 
             case WM_SYSKEYUP:
+                if (suppress_next_sys_char_ && wp == suppressed_alt_key_)
+                    suppressed_alt_key_released_ = true;
                 if (keyboard_key_up_cb_ && keyboard_key_up_cb_(wp, lp)) return 0;
                 return DefWindowProcW(hwnd_, msg, wp, lp);
 
             case WM_CHAR:
+                if (char_intercept_cb_ && char_intercept_cb_(static_cast<WCHAR>(wp))) return 0;
                 if (keyboard_char_cb_) keyboard_char_cb_((WCHAR)wp);
                 return 0;
 
             case WM_SYSCHAR:
+                if (suppress_next_sys_char_)
+                {
+                    clear_suppressed_alt_key();
+                    return 0;
+                }
+                if (char_intercept_cb_ && char_intercept_cb_(static_cast<WCHAR>(wp))) return 0;
                 if (keyboard_char_cb_ && keyboard_char_cb_((WCHAR)wp)) return 0;
                 return DefWindowProcW(hwnd_, msg, wp, lp);
 
             case WM_IME_STARTCOMPOSITION:
             {
-                // 设置输入法候选窗口位置
-                if (ime_cursor_cb_)
+                HIMC himc = ImmGetContext(hwnd_);
+                if (himc)
                 {
-                    auto [cx, cy] = ime_cursor_cb_();
-                    HIMC himc = ImmGetContext(hwnd_);
-                    if (himc)
-                    {
-                        COMPOSITIONFORM cf;
-                        cf.dwStyle = CFS_POINT;
-                        cf.ptCurrentPos.x = static_cast<LONG>(cx);
-                        cf.ptCurrentPos.y = static_cast<LONG>(cy);
-                        ImmSetCompositionWindow(himc, &cf);
-                        ImmReleaseContext(hwnd_, himc);
-                    }
+                    position_ime_windows(himc);
+                    ImmReleaseContext(hwnd_, himc);
                 }
                 return 0;
             }
+
+            case WM_IME_SETCONTEXT:
+                if (ime_inline_active())
+                    lp &= ~static_cast<LPARAM>(ISC_SHOWUICOMPOSITIONWINDOW);
+                break;
+
+            case WM_IME_COMPOSITION:
+                if (handle_ime_composition(lp)) return 0;
+                break;
+
+            case WM_IME_CHAR:
+                if (ime_inline_active()) return 0;
+                break;
+
+            case WM_IME_ENDCOMPOSITION:
+                if (ime_end_cb_) ime_end_cb_();
+                break;
 
             case WM_GETMINMAXINFO:
             {
@@ -1616,6 +1895,8 @@ namespace Otter
             default:
                 return DefWindowProcW(hwnd_, msg, wp, lp);
             }
+
+            return DefWindowProcW(hwnd_, msg, wp, lp);
         }
 
         static void register_window_class()
@@ -1653,8 +1934,3 @@ namespace Otter
     };
 
 } // namespace Otter
-
-
-
-
-
